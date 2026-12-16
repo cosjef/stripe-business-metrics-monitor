@@ -22,3 +22,14 @@ const char *stripe_fetch_strerror(stripe_fetch_result_t r)
     }
     return "unknown";
 }
+
+/*
+ * Only a silent reply is retried, and only once. Stripe sometimes accepts the
+ * connection and then answers late; the next attempt usually works. A revoked
+ * key, a failed handshake or a missing network will not change in a few
+ * seconds, so retrying those only delays the right error screen.
+ */
+bool stripe_fetch_should_retry(stripe_fetch_result_t r, int attempt)
+{
+    return r == STRIPE_FETCH_NO_RESPONSE && attempt == 0;
+}

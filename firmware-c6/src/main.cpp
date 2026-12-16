@@ -1038,7 +1038,9 @@ static int32_t local_epoch_day(void)
 static bool lookup_timezone(char *out, size_t out_len)
 {
     NetworkClient client;
-    client.setTimeout(TZ_LOOKUP_TIMEOUT_MS / 1000);
+    /* Stream::setTimeout is in milliseconds. This used to divide by 1000,
+     * which asked for a 4 ms read timeout. */
+    client.setTimeout(TZ_LOOKUP_TIMEOUT_MS);
 
     if (!client.connect(TZ_LOOKUP_HOST, 80)) {
         Serial.printf("tz: connect failed (wifi=%d)\n", (int)WiFi.status());
@@ -1297,7 +1299,12 @@ static void refresh(void)
     mrr_totals_t totals;
     bool truncated = false;
 
-    const stripe_fetch_result_t r = stripe_fetch_totals(&totals, &truncated);
+    stripe_fetch_result_t r = stripe_fetch_totals(&totals, &truncated);
+    if (stripe_fetch_should_retry(r, 0)) {
+        Serial.printf("fetch failed: %s, retrying once\n",
+                      stripe_fetch_strerror(r));
+        r = stripe_fetch_totals(&totals, &truncated);
+    }
     if (r != STRIPE_FETCH_OK) {
         freshness_mark_failure(&s_freshness);
         /*

@@ -16,6 +16,7 @@
 #include "stripe_fetch.h"
 
 const char *stripe_fetch_strerror(stripe_fetch_result_t r);
+bool stripe_fetch_should_retry(stripe_fetch_result_t r, int attempt);
 
 static int checks = 0, failures = 0;
 
@@ -63,6 +64,23 @@ int main(void)
     expect(strcmp(stripe_fetch_strerror(STRIPE_FETCH_TLS_FAILED),
                   stripe_fetch_strerror(STRIPE_FETCH_NO_RESPONSE)) != 0,
            "a dead channel and a silent one read differently");
+
+    /*
+     * A silent server gets exactly one more try within the same poll. The
+     * poll interval is five minutes, so one silent reply left unretried costs
+     * a third of the fifteen-minute stale threshold. Nothing else is retried:
+     * a revoked key or a dead handshake will not improve in two seconds.
+     */
+    expect(stripe_fetch_should_retry(STRIPE_FETCH_NO_RESPONSE, 0),
+           "a silent reply is retried once");
+    expect(!stripe_fetch_should_retry(STRIPE_FETCH_NO_RESPONSE, 1),
+           "a second silent reply is not retried again");
+    for (int i = 0; i < n; i++) {
+        if (all[i].r == STRIPE_FETCH_NO_RESPONSE) {
+            continue;
+        }
+        expect(!stripe_fetch_should_retry(all[i].r, 0), all[i].name);
+    }
 
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

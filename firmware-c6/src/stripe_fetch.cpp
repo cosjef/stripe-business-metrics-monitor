@@ -69,11 +69,23 @@ void stripe_fetch_set_key(const char *key)
  */
 static int read_status_and_headers(NetworkClientSecure &client)
 {
-    const uint32_t deadline = millis() + READ_TIMEOUT_MS;
+    const uint32_t started = millis();
+    const uint32_t deadline = started + READ_TIMEOUT_MS;
+
+    /*
+     * readStringUntil waits on Stream's own read timeout, which defaults to
+     * one second and is set in milliseconds. Left alone, a Stripe response
+     * that starts late reads as empty and the whole fetch fails as "no
+     * reply". The deadline above only governed the header loop, never this
+     * first line.
+     */
+    client.setTimeout(READ_TIMEOUT_MS);
 
     String status = client.readStringUntil('\n');
     if (status.length() == 0) {
-        Serial.println("stripe: empty status line (connected but no response)");
+        Serial.printf("stripe: empty status line after %u ms (connected=%d)\n",
+                      (unsigned)(millis() - started),
+                      (int)client.connected());
         return -1;
     }
     /* "HTTP/1.1 200 OK" -- the code is the second field. */
@@ -312,8 +324,9 @@ stripe_fetch_result_t stripe_fetch_totals(mrr_totals_t *out, bool *truncated)
      */
     client.setCACert(STRIPE_ROOT_CA);
     /* setHandshakeTimeout, not setTimeout: the latter is Stream's read
-     * timeout and does not govern the TLS handshake at all. Both are in
-     * seconds. */
+     * timeout and does not govern the TLS handshake at all. The handshake
+     * timeout is in seconds; Stream's setTimeout is in milliseconds, and
+     * read_status_and_headers() sets it. */
     client.setHandshakeTimeout(8);
 
     char cursor[JSONSTREAM_TOKEN_MAX] = "";

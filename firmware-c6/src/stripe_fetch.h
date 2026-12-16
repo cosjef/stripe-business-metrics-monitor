@@ -62,3 +62,6 @@ stripe_fetch_result_t stripe_fetch_failed(stripe_failed_t *out);
 
 /* Human-readable name for a result, for logging. */
 const char *stripe_fetch_strerror(stripe_fetch_result_t r);
+
+/* True if a failed fetch is worth one immediate retry. attempt counts from 0. */
+bool stripe_fetch_should_retry(stripe_fetch_result_t r, int attempt);
