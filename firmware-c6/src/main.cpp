@@ -57,7 +57,7 @@ extern "C" {
 }
 #include "layout.h"
 
-#define FIRMWARE_VERSION "v0.4.0"
+#define FIRMWARE_VERSION "v0.4.1"
 
 /*
  * Timezone, as a POSIX TZ string.

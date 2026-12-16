@@ -42,6 +42,13 @@ extern "C" {
 #define READ_TIMEOUT_MS 6000
 
 /*
+ * How long to wait for the first line of the response. Measured on hardware:
+ * when a reply never comes, waiting 6 s changes nothing, so the wait is kept
+ * short and the single retry in main.cpp does the recovering.
+ */
+#define FIRST_LINE_TIMEOUT_MS 3000
+
+/*
  * The key is COPIED, not borrowed.
  *
  * An earlier version stored the caller's pointer. The portal validates a key
@@ -67,25 +74,29 @@ void stripe_fetch_set_key(const char *key)
  * Leaves the stream positioned at the first byte of the body. Returns -1 if
  * the response is malformed or the socket dies mid-header.
  */
-static int read_status_and_headers(NetworkClientSecure &client)
+static int read_status_and_headers(NetworkClientSecure &client, const char *what)
 {
     const uint32_t started = millis();
     const uint32_t deadline = started + READ_TIMEOUT_MS;
 
     /*
      * readStringUntil waits on Stream's own read timeout, which defaults to
-     * one second and is set in milliseconds. Left alone, a Stripe response
-     * that starts late reads as empty and the whole fetch fails as "no
-     * reply". The deadline above only governed the header loop, never this
-     * first line.
+     * one second and is set in milliseconds. The deadline above only
+     * governed the header loop, never this first line.
      */
-    client.setTimeout(READ_TIMEOUT_MS);
+    client.setTimeout(FIRST_LINE_TIMEOUT_MS);
 
     String status = client.readStringUntil('\n');
     if (status.length() == 0) {
-        Serial.printf("stripe: empty status line after %u ms (connected=%d)\n",
-                      (unsigned)(millis() - started),
-                      (int)client.connected());
+        char err[96] = "";
+        client.lastError(err, sizeof(err));
+        Serial.printf("stripe: %s: empty status line after %u ms "
+                      "(connected=%d avail=%d rssi=%d heap=%u err=%s)\n",
+                      what, (unsigned)(millis() - started),
+                      (int)client.connected(), client.available(),
+                      (int)WiFi.RSSI(),
+                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                      err[0] ? err : "none");
         return -1;
     }
     /* "HTTP/1.1 200 OK" -- the code is the second field. */
@@ -113,6 +124,7 @@ static int read_status_and_headers(NetworkClientSecure &client)
 static int fetch_page(NetworkClientSecure &client, jsonstream_t *js,
                       const char *cursor)
 {
+    const uint32_t t0 = millis();
     if (!client.connect(STRIPE_HOST, STRIPE_PORT)) {
         char err[128] = "";
         client.lastError(err, sizeof(err));
@@ -131,22 +143,26 @@ static int fetch_page(NetworkClientSecure &client, jsonstream_t *js,
         path += cursor;
     }
 
-    client.printf("GET %s HTTP/1.1\r\n", path.c_str());
-    client.printf("Host: %s\r\n", STRIPE_HOST);
-    client.printf("Authorization: Bearer %s\r\n", s_key);
+    const uint32_t connect_ms = millis() - t0;
+    size_t sent = 0;
+    sent += client.printf("GET %s HTTP/1.1\r\n", path.c_str());
+    sent += client.printf("Host: %s\r\n", STRIPE_HOST);
+    sent += client.printf("Authorization: Bearer %s\r\n", s_key);
     /* Identify the client, as Stripe asks integrations to. */
-    client.print("User-Agent: stripe-metrics-monitor/0.4 (esp32-c6)\r\n");
+    sent += client.print("User-Agent: stripe-metrics-monitor/0.4 (esp32-c6)\r\n");
     /* No keep-alive: one page per connection keeps the socket state simple,
      * and pagination past the first page is rare. */
-    client.print("Connection: close\r\n");
-    client.print("Accept: application/json\r\n\r\n");
+    sent += client.print("Connection: close\r\n");
+    sent += client.print("Accept: application/json\r\n\r\n");
 
-    const int status = read_status_and_headers(client);
+    const int status = read_status_and_headers(client, "subscriptions");
     if (status < 0) {
         /* The handshake succeeded and the request went out; the failure is in
          * reading the response -- a dropped connection or a read timeout. That
          * is a different fault from a TLS failure, so report it as one. */
-        Serial.printf("stripe: no response (connected=%d heap largest=%u)\n",
+        Serial.printf("stripe: no response (connect=%u ms sent=%u bytes "
+                      "connected=%d heap largest=%u)\n",
+                      (unsigned)connect_ms, (unsigned)sent,
                       (int)client.connected(),
                       (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
         client.stop();
@@ -217,19 +233,26 @@ stripe_fetch_result_t stripe_fetch_failed(stripe_failed_t *out)
 
     stripe_fetch_result_t result = STRIPE_FETCH_OK;
 
+    const uint32_t t0 = millis();
     if (!client.connect(STRIPE_HOST, STRIPE_PORT)) {
         free(iv);
         return STRIPE_FETCH_TLS_FAILED;
     }
+    const uint32_t connect_ms = millis() - t0;
 
-    client.printf("GET /v1/invoices?status=open&limit=100 HTTP/1.1\r\n");
-    client.printf("Host: %s\r\n", STRIPE_HOST);
-    client.printf("Authorization: Bearer %s\r\n", s_key);
-    client.print("User-Agent: stripe-metrics-monitor/0.4 (esp32-c6)\r\n");
-    client.print("Connection: close\r\n");
-    client.print("Accept: application/json\r\n\r\n");
+    size_t sent = 0;
+    sent += client.printf("GET /v1/invoices?status=open&limit=100 HTTP/1.1\r\n");
+    sent += client.printf("Host: %s\r\n", STRIPE_HOST);
+    sent += client.printf("Authorization: Bearer %s\r\n", s_key);
+    sent += client.print("User-Agent: stripe-metrics-monitor/0.4 (esp32-c6)\r\n");
+    sent += client.print("Connection: close\r\n");
+    sent += client.print("Accept: application/json\r\n\r\n");
 
-    const int status = read_status_and_headers(client);
+    const int status = read_status_and_headers(client, "invoices");
+    if (status < 0) {
+        Serial.printf("stripe: invoices: no response (connect=%u ms sent=%u bytes)\n",
+                      (unsigned)connect_ms, (unsigned)sent);
+    }
     if (status == 401 || status == 403) {
         /*
          * The key cannot read invoices. Not an error worth showing: the
